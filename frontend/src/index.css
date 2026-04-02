@@ -1,0 +1,71 @@
+@import url('https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,300;9..144,600;9..144,700&family=DM+Sans:wght@300;400;500;600&family=DM+Mono:wght@300;400;500&display=swap');
+
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+:root {
+  --pink-50:  #fff0f4;
+  --pink-100: #ffe0ea;
+  --pink-200: #ffb3c8;
+  --pink-300: #ff85a1;
+  --pink-400: #f9537a;
+  --pink-500: #e8325c;
+  --pink-600: #c41e47;
+
+  --blush:  #fde8ee;
+  --petal:  #f9d6e3;
+  --lilac:  #f2d6f5;
+  --lilac-d: #d8a8e0;
+  --cream:  #fffaf9;
+
+  --glass-bg:     rgba(255, 255, 255, 0.68);
+  --glass-border: rgba(255, 160, 190, 0.3);
+  --glass-shadow: 0 8px 40px rgba(220, 60, 100, 0.07);
+  --card-shadow:  0 12px 40px rgba(220, 60, 100, 0.13);
+
+  --text-primary:   #1e0f18;
+  --text-secondary: #6b3a52;
+  --text-muted:     #a06080;
+  --text-faint:     #c898b0;
+
+  --surface:       rgba(255, 248, 252, 0.85);
+  --surface-hover: rgba(255, 225, 238, 0.95);
+
+  --nav-h: 68px;
+
+  --radius:    20px;
+  --radius-sm: 12px;
+  --radius-md: 16px;
+  --radius-lg: 24px;
+  --radius-pill: 999px;
+
+  --font-body:    'DM Sans', system-ui, sans-serif;
+  --font-display: 'Fraunces', Georgia, serif;
+  --font-mono:    'DM Mono', 'Fira Mono', monospace;
+}
+
+html { font-size: 16px; scroll-behavior: smooth; }
+
+body {
+  font-family: var(--font-body);
+  color: var(--text-primary);
+  background: var(--pink-50);
+  background-attachment: fixed;
+  background-image:
+    radial-gradient(ellipse 70% 50% at 10% 0%,   rgba(255,182,210,0.45) 0%, transparent 55%),
+    radial-gradient(ellipse 60% 55% at 90% 100%,  rgba(220,180,255,0.3)  0%, transparent 55%),
+    radial-gradient(ellipse 50% 40% at 55% 50%,   rgba(255,210,230,0.18) 0%, transparent 60%);
+  min-height: 100vh;
+  line-height: 1.65;
+  -webkit-font-smoothing: antialiased;
+}
+
+h1, h2, h3, h4 { font-family: var(--font-display); }
+button { font-family: var(--font-body); cursor: pointer; border: none; outline: none; }
+input, textarea, select { font-family: var(--font-mono); outline: none; }
+textarea { resize: vertical; }
+a { color: var(--pink-500); text-decoration: none; }
+
+::-webkit-scrollbar { width: 5px; height: 5px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--pink-200); border-radius: 99px; }
+::-webkit-scrollbar-thumb:hover { background: var(--pink-300); }
