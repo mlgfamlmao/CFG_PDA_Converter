@@ -1,22 +1,4 @@
-/**
- * parser.js
- * Parses a raw CFG string into a structured object.
- *
- * Supported input format:
- *   S -> aSb | ε
- *   A -> aA | a
- *
- * Returns:
- * {
- *   variables: ['S', 'A'],
- *   terminals: ['a', 'b'],
- *   startSymbol: 'S',
- *   productions: {
- *     S: [['a', 'S', 'b'], ['ε']],
- *     A: [['a', 'A'], ['a']]
- *   }
- * }
- */
+
 
 export function parseCFG(input) {
   const errors = [];
@@ -62,7 +44,8 @@ export function parseCFG(input) {
       if (alt === 'ε' || alt === 'epsilon' || alt === '') {
         productions[lhs].push(['ε']);
       } else {
-        // Tokenize: uppercase sequences = variables, lowercase = terminals
+        // Tokenize: every uppercase letter is its own variable token,
+        // every lowercase letter / other char is its own terminal token.
         const symbols = tokenizeRHS(alt);
         productions[lhs].push(symbols);
       }
@@ -97,18 +80,15 @@ export function parseCFG(input) {
  * Tokenize a right-hand side string into an array of symbols.
  *
  * Rules:
- *   - A variable starts with an uppercase letter, optionally followed by
- *     more uppercase letters, digits, or primes (e.g. S, A1, S').
- *     Lowercase letters always terminate a variable token — they are
- *     individual terminal symbols, never part of a variable name.
- *   - Every lowercase letter, digit (when not part of a variable), or
- *     special character is its own single-character terminal token.
+ *   - Every uppercase letter is its own single-character variable token.
+ *     "AB" → ["A", "B"]  (two variables, NOT one token "AB")
+ *     "aSb" → ["a", "S", "b"]
+ *   - Every lowercase letter or other character is its own single-character
+ *     terminal token.
+ *   - Spaces are ignored.
  *
- * Examples:
- *   "aSb"  → ['a', 'S', 'b']      (correct — S is a variable, a and b are terminals)
- *   "aSa"  → ['a', 'S', 'a']      (correct — NOT ['aSa'])
- *   "AB"   → ['A', 'B']           (two variables)
- *   "aA1b" → ['a', 'A1', 'b']     (A1 is a variable)
+ * This is the standard CFG convention: variables are single uppercase letters.
+ * Multi-character sequences like "AB" are always two separate symbols.
  */
 function tokenizeRHS(str) {
   const symbols = [];
@@ -116,18 +96,10 @@ function tokenizeRHS(str) {
   while (i < str.length) {
     if (str[i] === ' ') { i++; continue; }
 
-    if (/[A-Z]/.test(str[i])) {
-      // Variable: uppercase start, followed only by uppercase letters, digits, or primes.
-      // Stop as soon as we hit a lowercase letter or any other non-variable character.
-      let j = i + 1;
-      while (j < str.length && /[A-Z0-9']/.test(str[j])) j++;
-      symbols.push(str.slice(i, j));
-      i = j;
-    } else {
-      // Everything else is a single-character terminal.
-      symbols.push(str[i]);
-      i++;
-    }
+    // Every character — uppercase or not — is its own individual token.
+    // Uppercase → variable, anything else → terminal.
+    symbols.push(str[i]);
+    i++;
   }
   return symbols;
 }

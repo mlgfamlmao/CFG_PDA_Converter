@@ -1,15 +1,4 @@
-/**
- * converter.js
- * CFG → PDA and PDA → CFG conversion algorithms.
- *
- * A PDA transition operates on exactly ONE stack symbol at a time.
- * Terminal matching transitions are always of the form:
- *   (q_loop, a, a) → (q_loop, ε)
- * where 'a' is a single terminal character.
- *
- * The parser guarantees that cfg.terminals contains only single-character
- * terminals (e.g. ['a', 'b']), never multi-symbol strings like 'Sa'.
- */
+
 
 const BOTTOM = '$';
 
@@ -281,4 +270,33 @@ export function pdaToCFG(pda) {
     pdaStartState: startState,
     pdaAcceptStates: acceptStates,
   };
+}
+
+// ─────────────────────────────────────────────
+// DPDA / NPDA detection
+// ─────────────────────────────────────────────
+
+/**
+ * A PDA is deterministic (DPDA) if no two transitions share the same
+ * (from, input, stackRead) triple.  The standard 3-state CFG→PDA
+ * construction is always non-deterministic because multiple rules can
+ * share the same (q_loop, ε, A) key.
+ *
+ * Returns { isDPDA: bool, conflicts: [ [t1, t2], … ] }
+ */
+export function classifyPDA(pda) {
+  // Group all transitions by (from, input, stackRead)
+  const groups = new Map();
+  for (const t of pda.transitions) {
+    const key = `${t.from}|${t.input}|${t.stackRead}`;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(t);
+  }
+
+  const conflicts = [];
+  for (const [, group] of groups) {
+    if (group.length > 1) conflicts.push(group);
+  }
+
+  return { isDPDA: conflicts.length === 0, conflicts };
 }

@@ -1,6 +1,8 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
+﻿import { useState, useEffect, useRef, useCallback } from 'react';
 import { parseCFG } from '../utils/parser.js';
-import { cfgToPDA, pdaToCFG } from '../utils/converter.js';
+import { cfgToPDA, pdaToCFG, classifyPDA } from '../utils/converter.js';
+import { cfgToGNF, gnfToPDA, isGNF } from '../utils/gnf.js';
+import { simulate, validateInput, parsePDATransitions } from '../utils/simulator.js';
 
 const BOTTOM = '$';
 
@@ -40,6 +42,36 @@ function EpsilonBtn({ textareaRef, value, setValue }) {
     </button>
   );
 }
+
+// ─────────────────────────────────────────────
+// Symbol / format legend
+// ─────────────────────────────────────────────
+
+function SymbolKey({ items }) {
+  return (
+    <div className="symbol-key">
+      {items.map(({ sym, desc }) => (
+        <div key={sym} className="sk-row">
+          <code className="sk-sym">{sym}</code>
+          <span className="sk-desc">{desc}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+const PDA_FORMAT_KEY = [
+  { sym: 'from',       desc: 'state the transition leaves from (e.g. q_start, q_loop)' },
+  { sym: 'input',      desc: 'input symbol to read — ε means read nothing' },
+  { sym: 'stackRead',  desc: 'symbol to pop from the top of the stack — ε means don\'t pop' },
+  { sym: 'to',         desc: 'state to move into' },
+  { sym: 'stackWrite', desc: 'symbol(s) to push onto the stack — ε means push nothing' },
+  { sym: 'ε',          desc: 'epsilon — represents "nothing" (no input read / no stack change)' },
+  { sym: '$',          desc: 'bottom-of-stack marker — signals the stack is empty when it surfaces' },
+  { sym: 'q_start',    desc: 'conventional name for the start state (q₀)' },
+  { sym: 'q_loop',     desc: 'conventional name for the main working state (q₁)' },
+  { sym: 'q_accept',   desc: 'conventional name for the accept state (q₂) — any name containing "accept" works' },
+];
 
 function CFGDisplay({ cfg }) {
   if (!cfg) return null;
@@ -160,48 +192,184 @@ function StackViz({ transition }) {
 // PDA State Diagram
 // ─────────────────────────────────────────────
 
+// ─────────────────────────────────────────────
+// PDA State Diagram — clean SVG, hover for overlay panel
+// ─────────────────────────────────────────────
+
 function PDADiagram({ pda, activeStates = [], activeEdge = null }) {
+  const [tooltip, setTooltip] = useState(null); // { title, transitions }
+
+  const R = 44;
+  const W = 780, H = 240;
+  const stateY = H / 2;
+
   const stateOrder = [
     pda.startState,
     ...pda.states.filter(s => s !== pda.startState && !pda.acceptStates.includes(s)),
     ...pda.acceptStates,
   ];
   const uniqueStates = [...new Set(stateOrder)];
-  const stateNames = { q_start: 'q₀', q_loop: 'q₁', q_accept: 'q₂' };
-  const stateDesc  = { q_start: 'Start', q_loop: 'Loop', q_accept: 'Accept' };
-  const edgeCounts = {};
+  const spacing = Math.min(280, (W - 160) / Math.max(uniqueStates.length - 1, 1));
+
+  const POS_X = { q_start: 130, q_loop: 130 + spacing, q_accept: 130 + spacing * 2, q0: 130 + spacing };
+  const positions = {};
+  uniqueStates.forEach((s, i) => {
+    positions[s] = { x: POS_X[s] ?? (130 + i * spacing), y: stateY };
+  });
+
+  const stateNames = { q_start: 'q₀', q_loop: 'q₁', q_accept: 'q₂', q0: 'q₀' };
+  const stateDesc  = { q_start: 'Start', q_loop: 'Loop', q_accept: 'Accept', q0: 'Work' };
+
+  const edgeMap = {};
   for (const t of pda.transitions) {
-    const key = `${t.from}→${t.to}`;
-    edgeCounts[key] = (edgeCounts[key] || 0) + 1;
+    const key = t.from === t.to ? `${t.from}__loop` : `${t.from}→${t.to}`;
+    if (!edgeMap[key]) edgeMap[key] = { from: t.from, to: t.to, transitions: [], isLoop: t.from === t.to };
+    edgeMap[key].transitions.push(t);
   }
+
+  const MID = 'pda-m'; const ACT = 'pda-a';
+  const show = (title, transitions) => setTooltip({ title, transitions });
+  const hide = () => setTooltip(null);
+
   return (
-    <div className="pda-diagram">
-      {uniqueStates.map((state, idx) => {
-        const isStart  = state === pda.startState;
-        const isAccept = pda.acceptStates.includes(state);
-        const isActive = activeStates.includes(state);
-        const nextState = uniqueStates[idx + 1];
-        const edgeKey = nextState ? `${state}→${nextState}` : null;
-        const edgeCount = edgeKey ? (edgeCounts[edgeKey] || 0) : 0;
-        const edgeIsActive = edgeKey && activeEdge === edgeKey;
-        return (
-          <div key={state} className="pda-diagram-unit">
-            <div className="pda-node-wrap">
-              {isStart && <div className="pda-start-arrow">▶</div>}
-              <div className={['pda-node', isStart ? 'pda-node-start' : '', isAccept ? 'pda-node-accept' : '', isActive ? 'pda-node-active' : ''].filter(Boolean).join(' ')}>
-                <div className="pda-node-name">{stateNames[state] || state}</div>
-                <div className="pda-node-desc">{stateDesc[state] || state}</div>
-              </div>
-            </div>
-            {nextState && (
-              <div className={`pda-edge ${edgeIsActive ? 'pda-edge-active' : ''}`}>
-                <div className="pda-edge-arrow-wrap"><span className="pda-edge-arrow">→</span></div>
-                <div className="pda-edge-label">{edgeCount} rule{edgeCount !== 1 ? 's' : ''}</div>
-              </div>
-            )}
+    <div className="pda-svg-wrap">
+      <svg viewBox={`0 0 ${W} ${H}`} className="pda-svg" aria-label="PDA state diagram"
+        onMouseLeave={hide}>
+        <defs>
+          <marker id={MID} markerWidth="9" markerHeight="9" refX="8" refY="3" orient="auto">
+            <path d="M0,0 L0,6 L9,3 z" fill="#e8a0c0" />
+          </marker>
+          <marker id={ACT} markerWidth="9" markerHeight="9" refX="8" refY="3" orient="auto">
+            <path d="M0,0 L0,6 L9,3 z" fill="var(--pink-500)" />
+          </marker>
+        </defs>
+
+        {/* ── Edges ── */}
+        {Object.values(edgeMap).map((edge) => {
+          const from = positions[edge.from];
+          const to   = positions[edge.to];
+          if (!from || !to) return null;
+
+          const edgeKey  = edge.isLoop ? `${edge.from}__loop` : `${edge.from}→${edge.to}`;
+          const isActive = activeEdge === `${edge.from}→${edge.to}`;
+          const stroke   = isActive ? 'var(--pink-500)' : '#e0a0be';
+          const sw       = isActive ? 2.8 : 2;
+          const marker   = `url(#${isActive ? ACT : MID})`;
+          const count    = edge.transitions.length;
+          const title    = edge.isLoop
+            ? `Self-loop on ${stateNames[edge.from] || edge.from}`
+            : `${stateNames[edge.from] || edge.from} → ${stateNames[edge.to] || edge.to}`;
+
+          if (edge.isLoop) {
+            const cx = from.x, cy = from.y - R;
+            const loopPath = `M ${cx - 40} ${cy} C ${cx - 75} ${cy - 90}, ${cx + 75} ${cy - 90}, ${cx + 40} ${cy}`;
+            const badgeX = cx, badgeY = cy - 68;
+            return (
+              <g key={edgeKey} style={{ cursor: 'default' }}
+                onMouseEnter={() => show(title, edge.transitions)}
+                onMouseLeave={hide}>
+                <path d={loopPath} fill="none" stroke={stroke} strokeWidth={sw} markerEnd={marker} />
+                <path d={loopPath} fill="none" stroke="transparent" strokeWidth="16" />
+                <rect x={badgeX - 24} y={badgeY - 12} width={48} height={22} rx="11"
+                  fill={isActive ? 'var(--pink-400)' : 'rgba(255,220,235,0.95)'}
+                  stroke={isActive ? 'var(--pink-500)' : '#e8a0c0'} strokeWidth="1.2" />
+                <text x={badgeX} y={badgeY + 1} textAnchor="middle"
+                  className="pda-svg-badge-text" fill={isActive ? '#fff' : 'var(--pink-600)'}>
+                  {count} rule{count !== 1 ? 's' : ''}
+                </text>
+              </g>
+            );
+          }
+
+          const dx = to.x - from.x, dy = to.y - from.y;
+          const dist = Math.sqrt(dx * dx + dy * dy);
+          const ux = dx / dist, uy = dy / dist;
+          const x1 = from.x + ux * R, y1 = from.y + uy * R;
+          const x2 = to.x - ux * (R + 5), y2 = to.y - uy * (R + 5);
+          const mx = (x1 + x2) / 2, my = (y1 + y2) / 2 - 22;
+          const pathD = `M ${x1} ${y1} Q ${mx} ${my} ${x2} ${y2}`;
+          const badgeX = mx, badgeY = my - 2;
+
+          return (
+            <g key={edgeKey} style={{ cursor: 'default' }}
+              onMouseEnter={() => show(title, edge.transitions)}
+              onMouseLeave={hide}>
+              <path d={pathD} fill="none" stroke={stroke} strokeWidth={sw} markerEnd={marker} />
+              <path d={pathD} fill="none" stroke="transparent" strokeWidth="16" />
+              <rect x={badgeX - 24} y={badgeY - 12} width={48} height={22} rx="11"
+                fill={isActive ? 'var(--pink-400)' : 'rgba(255,220,235,0.95)'}
+                stroke={isActive ? 'var(--pink-500)' : '#e8a0c0'} strokeWidth="1.2" />
+              <text x={badgeX} y={badgeY + 1} textAnchor="middle"
+                className="pda-svg-badge-text" fill={isActive ? '#fff' : 'var(--pink-600)'}>
+                {count} rule{count !== 1 ? 's' : ''}
+              </text>
+            </g>
+          );
+        })}
+
+        {/* ── Start arrow ── */}
+        {(() => {
+          const sp = positions[pda.startState];
+          if (!sp) return null;
+          return (
+            <g>
+              <line x1={sp.x - R - 34} y1={sp.y} x2={sp.x - R - 3} y2={sp.y}
+                stroke="#e0a0be" strokeWidth="2" markerEnd={`url(#${MID})`} />
+              <text x={sp.x - R - 38} y={sp.y - 9} textAnchor="middle"
+                className="pda-svg-start-label">start</text>
+            </g>
+          );
+        })()}
+
+        {/* ── Nodes ── */}
+        {uniqueStates.map(state => {
+          const pos = positions[state];
+          if (!pos) return null;
+          const isStart  = state === pda.startState;
+          const isAccept = pda.acceptStates.includes(state);
+          const isActive = activeStates.includes(state);
+          const label = stateNames[state] || state;
+          const desc  = stateDesc[state]  || state;
+          const nodeTrans = pda.transitions.filter(t => t.from === state || t.to === state);
+
+          return (
+            <g key={state}
+              className={`pda-svg-node${isActive ? ' pda-svg-node-active' : ''}`}
+              style={{ cursor: 'default' }}
+              onMouseEnter={() => show(`${label} — ${desc}`, nodeTrans)}
+              onMouseLeave={hide}>
+              {isAccept && (
+                <circle cx={pos.x} cy={pos.y} r={R + 9} fill="none"
+                  stroke={isActive ? 'var(--pink-500)' : 'var(--pink-300)'}
+                  strokeWidth={isActive ? 2.5 : 1.8} />
+              )}
+              <circle cx={pos.x} cy={pos.y} r={R}
+                className={`pda-svg-circle${isActive ? ' active' : isStart ? ' start' : isAccept ? ' accept' : ''}`} />
+              <text x={pos.x} y={pos.y - 5} textAnchor="middle" className="pda-svg-state-name">{label}</text>
+              <text x={pos.x} y={pos.y + 15} textAnchor="middle" className="pda-svg-state-desc">{desc}</text>
+            </g>
+          );
+        })}
+      </svg>
+
+      {/* Overlay panel — centred over the SVG, no coordinate math */}
+      {tooltip && (
+        <div className="pda-overlay" onMouseEnter={() => setTooltip(tooltip)} onMouseLeave={hide}>
+          <div className="pda-overlay-title">{tooltip.title}</div>
+          <div className="pda-overlay-head">
+            <span>Input</span><span>Pop</span><span>Push</span>
           </div>
-        );
-      })}
+          {tooltip.transitions.map((t, i) => (
+            <div key={i} className="pda-overlay-row">
+              <span className="pda-overlay-sym">{t.input}</span>
+              <span className="pda-overlay-sym">{t.stackRead}</span>
+              <span className="pda-overlay-sym">{t.stackWrite}</span>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <p className="pda-svg-hint">Hover any state or edge to see its transitions</p>
     </div>
   );
 }
@@ -214,13 +382,9 @@ function TransitionsTable({ transitions, highlightIndex, onHover }) {
   const [showAll, setShowAll] = useState(false);
   const LIMIT = 10;
   const visible = showAll ? transitions : transitions.slice(0, LIMIT);
-  const rowRefs = useRef({});
 
-  useEffect(() => {
-    if (highlightIndex != null && rowRefs.current[highlightIndex]) {
-      rowRefs.current[highlightIndex].scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-    }
-  }, [highlightIndex]);
+  // FIX 1: Removed scrollIntoView — it was causing the page to jump to the
+  // transition table whenever the walkthrough advanced a step.
 
   return (
     <div className="table-wrap-outer">
@@ -235,8 +399,10 @@ function TransitionsTable({ transitions, highlightIndex, onHover }) {
           <tbody>
             {visible.map((t, i) => (
               <tr key={i}
-                ref={el => { rowRefs.current[i] = el; }}
-                className={highlightIndex === i ? 'tr-highlighted' : ''}
+                // FIX 2: Only apply highlight class when highlightIndex is a
+                // number AND matches this row. Guards against 0 being treated
+                // as falsy, and against stale -1 / undefined values.
+                className={typeof highlightIndex === 'number' && highlightIndex !== -1 && highlightIndex === i ? 'tr-highlighted' : ''}
                 onMouseEnter={() => onHover && onHover(i)}
                 onMouseLeave={() => onHover && onHover(null)}
               >
@@ -257,6 +423,7 @@ function TransitionsTable({ transitions, highlightIndex, onHover }) {
           {showAll ? 'Show fewer' : `Show all ${transitions.length} transitions`}
         </button>
       )}
+      <p className="table-hover-hint">↑ Hover any row to preview its stack effect</p>
     </div>
   );
 }
@@ -492,9 +659,6 @@ function CardDeck({ steps, onStepChange }) {
   );
 }
 
-// ─────────────────────────────────────────────
-// PDA Input section (shown after conversion)
-// ─────────────────────────────────────────────
 
 function PDAInputSection({ pda }) {
   const lines = pda.transitions.map(t =>
@@ -537,13 +701,14 @@ function PDAInputSection({ pda }) {
         <span className="meta-tag">Accept: {pda.acceptStates.join(', ')}</span>
         <span className="meta-tag">Stack bottom: {pda.startStackSymbol}</span>
       </div>
+      <details className="sk-details">
+        <summary>Format &amp; symbol guide</summary>
+        <SymbolKey items={PDA_FORMAT_KEY} />
+      </details>
     </div>
   );
 }
 
-// ─────────────────────────────────────────────
-// CFG → PDA Panel
-// ─────────────────────────────────────────────
 
 function CFGtoPDAPanel({ initialGrammar }) {
   const [inputText, setInputText] = useState(initialGrammar || 'S -> aSb | ε');
@@ -553,7 +718,8 @@ function CFGtoPDAPanel({ initialGrammar }) {
   const [error, setError] = useState(null);
   const [activeStates, setActiveStates] = useState([]);
   const [activeEdge, setActiveEdge] = useState(null);
-  const [highlightTrans, setHighlightTrans] = useState(null);
+
+  const [highlightTrans, setHighlightTrans] = useState(-1);
   const [hoveredTrans, setHoveredTrans] = useState(null);
   const [showReverse, setShowReverse] = useState(false);
   const [reverseCFG, setReverseCFG] = useState(null);
@@ -565,14 +731,14 @@ function CFGtoPDAPanel({ initialGrammar }) {
     setParsedCFG(result);
     const p = cfgToPDA(result);
     setPDA(p);
-    setActiveStates([]); setActiveEdge(null); setHighlightTrans(null);
+    setActiveStates([]); setActiveEdge(null); setHighlightTrans(-1);
     if (showReverse) setReverseCFG(pdaToCFG(p));
   };
 
   const handleReset = () => {
     setInputText('S -> aSb | ε');
     setParsedCFG(null); setPDA(null); setError(null);
-    setActiveStates([]); setActiveEdge(null); setHighlightTrans(null);
+    setActiveStates([]); setActiveEdge(null); setHighlightTrans(-1);
     setShowReverse(false); setReverseCFG(null);
   };
 
@@ -581,7 +747,8 @@ function CFGtoPDAPanel({ initialGrammar }) {
     const step = pda.steps[idx];
     if (!step) return;
     setActiveStates(step.activeStates || []);
-    setHighlightTrans(step.transitionIndex ?? null);
+    // Use -1 when there is no transitionIndex so no row lights up
+    setHighlightTrans(typeof step.transitionIndex === 'number' ? step.transitionIndex : -1);
     const as = step.activeStates || [];
     setActiveEdge(as.length >= 2 ? `${as[0]}→${as[1]}` : null);
   }, [pda]);
@@ -645,6 +812,11 @@ function CFGtoPDAPanel({ initialGrammar }) {
                     <span className="meta-tag">q₀ = start</span>
                     <span className="meta-tag">q₁ = loop</span>
                     <span className="meta-tag">q₂ = accept</span>
+                    {(() => { const { isDPDA } = classifyPDA(pda); return (
+                      <span className={`meta-tag pda-type-badge ${isDPDA ? 'pda-dpda' : 'pda-npda'}`}>
+                        {isDPDA ? 'Deterministic (DPDA)' : 'Non-deterministic (NPDA)'}
+                      </span>
+                    ); })()}
                   </div>
                 </div>
               </div>
@@ -782,6 +954,10 @@ function PDAtoCFGPanel() {
               <span className="input-hint">Use ε for empty · $ = bottom marker · uppercase = variables</span>
               <EpsilonBtn textareaRef={pdaTextareaRef} value={transText} setValue={setTransText} />
             </div>
+            <details className="sk-details">
+              <summary>Format &amp; symbol guide</summary>
+              <SymbolKey items={PDA_FORMAT_KEY} />
+            </details>
             {error && <div className="error-msg" style={{ whiteSpace: 'pre-line' }}>{error}</div>}
             <div className="controls-row">
               <button className="btn-primary" onClick={handleConvert}>Convert to CFG</button>
@@ -792,6 +968,13 @@ function PDAtoCFGPanel() {
             <div className="glass-card pad-card">
               <div className="card-label">PDA State Machine</div>
               <PDADiagram pda={pda} activeStates={activeStates} />
+              <div className="pda-legend" style={{ marginTop: '1rem' }}>
+                {(() => { const { isDPDA } = classifyPDA(pda); return (
+                  <span className={`meta-tag pda-type-badge ${isDPDA ? 'pda-dpda' : 'pda-npda'}`}>
+                    {isDPDA ? 'Deterministic (DPDA)' : 'Non-deterministic (NPDA)'}
+                  </span>
+                ); })()}
+              </div>
             </div>
           )}
         </div>
@@ -843,12 +1026,516 @@ export default function Visualizer({ initialGrammar }) {
           <div className="mode-tabs">
             <button className={`mode-tab ${mode === 'cfg-pda' ? 'active' : ''}`} onClick={() => setMode('cfg-pda')}>CFG → PDA</button>
             <button className={`mode-tab ${mode === 'pda-cfg' ? 'active' : ''}`} onClick={() => setMode('pda-cfg')}>PDA → CFG</button>
+            <button className={`mode-tab ${mode === 'gnf' ? 'active' : ''}`} onClick={() => setMode('gnf')}>GNF Mode</button>
+            <button className={`mode-tab ${mode === 'simulate' ? 'active' : ''}`} onClick={() => setMode('simulate')}>Simulate</button>
           </div>
         </div>
       </div>
       <div className="vis-page-body">
-        {mode === 'cfg-pda' ? <CFGtoPDAPanel initialGrammar={initialGrammar} /> : <PDAtoCFGPanel />}
+        {mode === 'cfg-pda'  && <CFGtoPDAPanel initialGrammar={initialGrammar} />}
+        {mode === 'pda-cfg'  && <PDAtoCFGPanel />}
+        {mode === 'gnf'      && <GNFPanel initialGrammar={initialGrammar} />}
+        {mode === 'simulate' && <SimulatePanel initialGrammar={initialGrammar} />}
       </div>
+    </div>
+  );
+}
+
+// ─────────────────────────────────────────────
+// GNF Panel
+// ─────────────────────────────────────────────
+
+function GNFPanel({ initialGrammar }) {
+  const [inputText, setInputText] = useState(initialGrammar || 'S -> aSb | ε');
+  const [result, setResult] = useState(null);
+  const [error, setError] = useState(null);
+  const textareaRef = useRef(null);
+
+  const handleConvert = () => {
+    setError(null); setResult(null);
+    const cfg = parseCFG(inputText);
+    if (cfg.error) { setError(cfg.error); return; }
+
+    try {
+      // Always run the full conversion pipeline.
+      // isGNF is only used to show an informational badge — never to skip conversion.
+      const alreadyGNF = isGNF(cfg);
+      const gnfCFG = cfgToGNF(cfg);
+      const pda = gnfToPDA(gnfCFG);
+      setResult({ cfg, gnfCFG, pda, alreadyGNF });
+    } catch (e) {
+      setError('GNF conversion failed: ' + e.message);
+    }
+  };
+
+  return (
+    <div className="vis-root">
+      <section className="vis-section">
+        <div className="vis-section-head">
+          <h2 className="vis-section-title">GNF Mode</h2>
+          <p className="vis-section-sub">Convert any CFG to Greibach Normal Form, then build the GNF-based PDA</p>
+        </div>
+        <div className="vis-input-grid">
+          <div className="glass-card pad-card">
+            <div className="card-label">Input Grammar</div>
+            <textarea className="cfg-textarea" ref={textareaRef} value={inputText}
+              onChange={e => setInputText(e.target.value)}
+              placeholder={'S -> aSb | ε'} spellCheck={false} />
+            <div className="input-hint-row">
+              <span className="input-hint">Any CFG — GNF or non-GNF. The tool will convert automatically.</span>
+              <EpsilonBtn textareaRef={textareaRef} value={inputText} setValue={setInputText} />
+            </div>
+            {error && <div className="error-msg" style={{ whiteSpace: 'pre-line' }}>{error}</div>}
+            <div className="controls-row">
+              <button className="btn-primary" onClick={handleConvert}>Convert to GNF + PDA</button>
+              <button className="btn-secondary" onClick={() => { setResult(null); setError(null); }}>Reset</button>
+            </div>
+            <div className="gnf-info-note">
+              Helper variables may be introduced during conversion, and some transformations are simplified for clarity. The generated PDA follows GNF rules (one input symbol per transition) and may be non-deterministic depending on the grammar.
+            </div>
+          </div>
+          {result && (
+            <div className="glass-card pad-card">
+              <div className="card-label">Original Grammar</div>
+              <CFGDisplay cfg={result.cfg} />
+              {result.alreadyGNF && (
+                <div className="gnf-badge-row">
+                  <span className="badge">Already in GNF</span>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </section>
+
+      {result && (
+        <>
+          {/* GNF conversion steps */}
+          {!result.alreadyGNF && (
+            <section className="vis-section">
+              <div className="vis-section-head">
+                <h2 className="vis-section-title">GNF Conversion Steps</h2>
+                <p className="vis-section-sub">Each step transforms the grammar closer to GNF</p>
+              </div>
+              <div className="gnf-steps-list">
+                {result.gnfCFG.steps.map((s, i) => (
+                  <div key={i} className="gnf-step-item glass-card pad-card">
+                    <div className="gnf-step-num">{i + 1}</div>
+                    <div className="gnf-step-body">
+                      <div className="gnf-step-title">{s.title}</div>
+                      <div className="gnf-step-desc">{s.desc}</div>
+                      {s.productions && (
+                        <div className="gnf-step-prods">
+                          {Object.entries(s.productions).map(([lhs, alts]) => (
+                            <div key={lhs} className="production-row">
+                              <span className="production-lhs">{lhs}</span>
+                              <span className="production-arrow">→</span>
+                              <span className="production-rhs">{alts.map(a => a.join('')).join(' | ')}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {/* GNF grammar */}
+          <section className="vis-section">
+            <div className="vis-section-head">
+              <h2 className="vis-section-title">GNF Grammar</h2>
+              <p className="vis-section-sub">Every production now starts with a terminal</p>
+            </div>
+            <div className="glass-card pad-card">
+              <CFGDisplay cfg={result.gnfCFG} />
+              {result.gnfCFG.terminalProxy && Object.keys(result.gnfCFG.terminalProxy).length > 0 && (
+                <div className="gnf-proxy-note">
+                  <span className="gnf-proxy-label">Helper variables introduced:</span>
+                  {Object.entries(result.gnfCFG.terminalProxy).map(([term, proxy]) => (
+                    <span key={proxy} className="gnf-proxy-item">
+                      <code>{proxy}</code> → <code>{term}</code>
+                    </span>
+                  ))}
+                  <span className="gnf-proxy-desc">
+                    Terminals in non-first positions are replaced by proxy variables so every production strictly follows A → a V*.
+                  </span>
+                </div>
+              )}
+            </div>
+          </section>
+
+          {/* GNF PDA */}
+          <section className="vis-section">
+            <div className="vis-section-head">
+              <h2 className="vis-section-title">GNF PDA</h2>
+              <p className="vis-section-sub">2-state PDA built from the GNF grammar — each transition reads exactly one terminal</p>
+            </div>
+            <div className="glass-card pad-card">
+              <PDADiagram pda={result.pda} activeStates={[]} />
+              <div className="pda-legend" style={{ marginTop: '1rem' }}>
+                <span className="meta-tag">q₀ = start/work state</span>
+                <span className="meta-tag">q₁ = accept</span>
+                <span className="meta-tag">{result.pda.transitions.length} transitions</span>
+                {(() => { const { isDPDA } = classifyPDA(result.pda); return (
+                  <span className={`meta-tag pda-type-badge ${isDPDA ? 'pda-dpda' : 'pda-npda'}`}>
+                    {isDPDA ? 'Deterministic (DPDA)' : 'Non-deterministic (NPDA)'}
+                  </span>
+                ); })()}
+              </div>
+            </div>
+          </section>
+
+          {/* GNF transition table */}
+          <section className="vis-section">
+            <div className="vis-section-head">
+              <h2 className="vis-section-title">GNF Transition Table</h2>
+              <p className="vis-section-sub">Each row reads one terminal and replaces one variable</p>
+            </div>
+            <div className="glass-card pad-card">
+              <TransitionsTable transitions={result.pda.transitions} highlightIndex={null} onHover={() => {}} />
+            </div>
+          </section>
+
+          {/* GNF PDA as input */}
+          <section className="vis-section">
+            <div className="vis-section-head">
+              <h2 className="vis-section-title">PDA as Input</h2>
+              <p className="vis-section-sub">The GNF PDA expressed in transition input format — use this in the PDA → CFG tab</p>
+            </div>
+            <div className="glass-card pad-card">
+              <PDAInputSection pda={result.pda} />
+            </div>
+          </section>
+
+          {/* Walkthrough */}
+          <section className="vis-section">
+            <div className="vis-section-head">
+              <h2 className="vis-section-title">Construction Walkthrough</h2>
+              <p className="vis-section-sub">Step through how the GNF PDA was built</p>
+            </div>
+            <CardDeck steps={result.pda.steps} onStepChange={() => {}} />
+          </section>
+        </>
+      )}
+
+      {!result && (
+        <div className="vis-empty-state glass-card">
+          <div className="ves-title">Enter a grammar to begin</div>
+          <p>Any CFG works — GNF or non-GNF. The tool will convert it automatically.</p>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ─────────────────────────────────────────────
+// Simulation Panel
+// ─────────────────────────────────────────────
+
+function LiveStack({ stack }) {
+  if (!stack || stack.length === 0) {
+    return <div className="sim-stack-empty">Stack is empty</div>;
+  }
+  return (
+    <div className="sim-stack">
+      {stack.map((sym, i) => (
+        <div key={i} className={`sim-stack-cell ${i === 0 ? 'sim-stack-top' : ''} ${sym === '$' ? 'sim-stack-bot' : /[A-Z]/.test(sym) ? 'sim-stack-var' : 'sim-stack-term'}`}>
+          <span className="sim-stack-sym">{sym}</span>
+          {i === 0 && <span className="sim-stack-top-label">top</span>}
+        </div>
+      ))}
+      <div className="sim-stack-base" />
+    </div>
+  );
+}
+
+function InputTape({ chars, consumed }) {
+  return (
+    <div className="sim-tape">
+      {chars.length === 0 ? (
+        <div className="sim-tape-empty">ε (empty)</div>
+      ) : (
+        chars.map((c, i) => (
+          <div key={i} className={`sim-tape-cell ${i < consumed ? 'sim-tape-consumed' : i === consumed ? 'sim-tape-head' : ''}`}>
+            {c}
+          </div>
+        ))
+      )}
+    </div>
+  );
+}
+
+function SimulatePanel({ initialGrammar }) {
+  // mode: 'cfg' | 'gnf' | 'pda'
+  const [mode, setMode] = useState('cfg');
+
+  // CFG / GNF inputs
+  const [grammarText, setGrammarText] = useState(initialGrammar || 'S -> aSb | ε');
+  const grammarRef = useRef(null);
+
+  // Raw PDA input
+  const DEFAULT_PDA =
+    'q_start,ε,ε,q_loop,S$\n' +
+    'q_loop,ε,S,q_loop,aSb\n' +
+    'q_loop,ε,S,q_loop,ε\n' +
+    'q_loop,a,a,q_loop,ε\n' +
+    'q_loop,b,b,q_loop,ε\n' +
+    'q_loop,ε,$,q_accept,ε';
+  const [pdaText, setPdaText] = useState(DEFAULT_PDA);
+  const pdaRef = useRef(null);
+
+  // Shared
+  const [inputStr, setInputStr] = useState('aabb');
+  const inputRef = useRef(null);
+  const [pda, setPDA] = useState(null);
+  const [pdaLabel, setPdaLabel] = useState('');
+  const [simResult, setSimResult] = useState(null);
+  const [currentStep, setCurrentStep] = useState(0);
+  const [buildError, setBuildError] = useState(null);
+  const [inputError, setInputError] = useState(null);
+
+  const resetSim = () => { setSimResult(null); setCurrentStep(0); setInputError(null); };
+
+  // ── Build PDA ──
+  const handleBuild = () => {
+    setBuildError(null); resetSim();
+
+    if (mode === 'cfg') {
+      const parsed = parseCFG(grammarText);
+      if (parsed.error) { setBuildError(parsed.error); return; }
+      setPDA(cfgToPDA(parsed));
+      setPdaLabel('Standard 3-state PDA (NPDA)');
+    } else if (mode === 'gnf') {
+      const parsed = parseCFG(grammarText);
+      if (parsed.error) { setBuildError(parsed.error); return; }
+      try {
+        const gnf = cfgToGNF(parsed);
+        setPDA(gnfToPDA(gnf));
+        setPdaLabel('GNF 2-state PDA');
+      } catch (e) { setBuildError('GNF conversion failed: ' + e.message); }
+    } else {
+      const result = parsePDATransitions(pdaText);
+      if (result.error) { setBuildError(result.error); return; }
+      setPDA(result.pda);
+      setPdaLabel('Custom PDA');
+    }
+  };
+
+  // ── Simulate ──
+  const handleSimulate = () => {
+    if (!pda) { setBuildError('Build the PDA first.'); return; }
+    resetSim();
+
+    const str = inputStr === 'ε' ? '' : inputStr;
+    const val = validateInput(str, pda);
+    if (!val.valid) { setInputError(val.error); return; }
+
+    setSimResult(simulate(pda, str));
+    setCurrentStep(0);
+  };
+
+  const step = simResult?.steps?.[currentStep];
+  const totalSteps = simResult?.steps?.length || 0;
+  const inputChars = (inputStr === 'ε' ? '' : inputStr).split('');
+  const consumed = step ? inputChars.length - step.remaining.length : 0;
+
+  return (
+    <div className="vis-root">
+      <section className="vis-section">
+        <div className="vis-section-head">
+          <h2 className="vis-section-title">Simulation Mode</h2>
+          <p className="vis-section-sub">Simulate a PDA on an input string — step by step</p>
+        </div>
+
+        {/* Mode selector */}
+        <div className="sim-mode-tabs">
+          {[['cfg','CFG → PDA (standard)'],['gnf','CFG → GNF PDA'],['pda','Raw PDA input']].map(([m, label]) => (
+            <button key={m} className={`sim-mode-tab ${mode === m ? 'active' : ''}`}
+              onClick={() => { setMode(m); setPDA(null); resetSim(); setBuildError(null); }}>
+              {label}
+            </button>
+          ))}
+        </div>
+
+        <div className="sim-setup-grid">
+          {/* Left: grammar or PDA input */}
+          <div className="glass-card pad-card">
+            {mode === 'pda' ? (
+              <>
+                <div className="card-label">PDA Transitions</div>
+                <label className="pda-field-label">One per line: from, input, stackRead, to, stackWrite</label>
+                <textarea className="cfg-textarea" ref={pdaRef} value={pdaText}
+                  onChange={e => setPdaText(e.target.value)} rows={8} spellCheck={false} />
+                <div className="input-hint-row">
+                  <span className="input-hint">Use ε for empty · $ = bottom marker</span>
+                  <EpsilonBtn textareaRef={pdaRef} value={pdaText} setValue={setPdaText} />
+                </div>
+                <details className="sk-details">
+                  <summary>Format &amp; symbol guide</summary>
+                  <SymbolKey items={PDA_FORMAT_KEY} />
+                </details>
+              </>
+            ) : (
+              <>
+                <div className="card-label">Grammar {mode === 'gnf' ? '(will be converted to GNF)' : ''}</div>
+                <textarea className="cfg-textarea" ref={grammarRef} value={grammarText}
+                  onChange={e => setGrammarText(e.target.value)}
+                  placeholder={'S -> aSb | ε'} spellCheck={false} />
+                <div className="input-hint-row">
+                  <span className="input-hint">One rule per line · | for alternatives · ε for empty</span>
+                  <EpsilonBtn textareaRef={grammarRef} value={grammarText} setValue={setGrammarText} />
+                </div>
+              </>
+            )}
+            {buildError && <div className="error-msg" style={{ whiteSpace: 'pre-line' }}>{buildError}</div>}
+            <div className="controls-row">
+              <button className="btn-primary" onClick={handleBuild}>Build PDA</button>
+              <button className="btn-secondary" onClick={() => { setPDA(null); resetSim(); setBuildError(null); }}>Reset</button>
+            </div>
+          </div>
+
+          {/* Right: input string + PDA info */}
+          <div className="glass-card pad-card">
+            <div className="card-label">Input String</div>
+            <div className="sim-input-row">
+              <input ref={inputRef} className="sim-input-field" value={inputStr}
+                onChange={e => setInputStr(e.target.value)} placeholder="e.g. aabb" spellCheck={false} />
+              <EpsilonBtn textareaRef={inputRef} value={inputStr} setValue={setInputStr} />
+            </div>
+            {inputError && <div className="error-msg" style={{ whiteSpace: 'pre-line' }}>{inputError}</div>}
+            {pda && (
+              <div className="sim-pda-info">
+                <span className="meta-tag">{pdaLabel}</span>
+                <span className="meta-tag">{pda.transitions.length} transitions</span>
+                <span className="meta-tag">Terminals: {pda.inputAlphabet.join(', ') || 'none'}</span>
+                {(() => { const { isDPDA } = classifyPDA(pda); return (
+                  <span className={`meta-tag pda-type-badge ${isDPDA ? 'pda-dpda' : 'pda-npda'}`}>
+                    {isDPDA ? 'DPDA' : 'NPDA'}
+                  </span>
+                ); })()}
+              </div>
+            )}
+            <div className="controls-row">
+              <button className="btn-primary" onClick={handleSimulate} disabled={!pda}>Simulate</button>
+              <button className="btn-secondary" onClick={resetSim}>Clear</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* PDA diagram (shown once built) */}
+      {pda && (
+        <section className="vis-section">
+          <div className="vis-section-head">
+            <h2 className="vis-section-title">PDA State Machine</h2>
+          </div>
+          <div className="glass-card pad-card">
+            <PDADiagram pda={pda} activeStates={step ? [step.state] : []} />
+          </div>
+        </section>
+      )}
+
+      {/* Result */}
+      {simResult && (
+        <>
+          <section className="vis-section">
+            <div className={`sim-verdict ${simResult.accepted ? 'sim-accept' : 'sim-reject'}`}>
+              <div className="sim-verdict-icon">{simResult.accepted ? '✓' : '✗'}</div>
+              <div className="sim-verdict-text">
+                <div className="sim-verdict-title">{simResult.accepted ? 'Accepted' : 'Rejected'}</div>
+                <div className="sim-verdict-sub">
+                  {simResult.accepted
+                    ? `"${inputStr === 'ε' ? 'ε' : inputStr}" is in the language.`
+                    : `"${inputStr === 'ε' ? 'ε' : inputStr}" is NOT in the language.${simResult.error ? ' ' + simResult.error : ''}`}
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {simResult.accepted && totalSteps > 0 && (
+            <section className="vis-section">
+              <div className="vis-section-head">
+                <h2 className="vis-section-title">Step-by-Step Execution</h2>
+                <p className="vis-section-sub">Navigate through each PDA configuration</p>
+              </div>
+
+              <div className="sim-nav glass-card pad-card">
+                <button className="deck-nav-btn" onClick={() => setCurrentStep(s => Math.max(0, s - 1))} disabled={currentStep === 0}>← Previous</button>
+                <div className="sim-nav-center">
+                  <span className="sim-step-counter">Step {currentStep + 1} of {totalSteps}</span>
+                  <div className="sim-progress">
+                    <div className="sim-progress-fill" style={{ width: `${((currentStep + 1) / totalSteps) * 100}%` }} />
+                  </div>
+                </div>
+                <button className="deck-nav-btn" onClick={() => setCurrentStep(s => Math.min(totalSteps - 1, s + 1))} disabled={currentStep >= totalSteps - 1}>Next →</button>
+              </div>
+
+              {step && (
+                <div className="sim-step-grid">
+                  <div className="glass-card pad-card sim-tape-card">
+                    <div className="card-label">Input Tape</div>
+                    <InputTape chars={inputChars} consumed={consumed} />
+                    <div className="sim-tape-legend">
+                      <span className="sim-leg sim-leg-consumed">consumed</span>
+                      <span className="sim-leg sim-leg-head">reading</span>
+                      <span className="sim-leg sim-leg-pending">pending</span>
+                    </div>
+                  </div>
+                  <div className="glass-card pad-card sim-stack-card">
+                    <div className="card-label">Stack</div>
+                    <LiveStack stack={step.stack} />
+                  </div>
+                  <div className="glass-card pad-card sim-desc-card">
+                    <div className="card-label">State: {step.state}</div>
+                    <div className="sim-step-desc">{step.description}</div>
+                    {step.transitionLabel && (
+                      <div className="sim-transition-label">
+                        <span className="sim-trans-badge">Transition</span>
+                        <code className="sim-trans-code">{step.transitionLabel}</code>
+                      </div>
+                    )}
+                    {step.type === 'accept' && (
+                      <div className="sim-accept-note">Input fully consumed — string accepted.</div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              <div className="glass-card pad-card" style={{ marginTop: '1.5rem' }}>
+                <div className="card-label">Full Execution Trace</div>
+                <div className="sim-trace">
+                  <div className="sim-trace-header">
+                    <span>#</span><span>State</span><span>Stack</span><span>Remaining</span><span>Action</span>
+                  </div>
+                  {simResult.steps.map((s, i) => {
+                    const stackStr = s.stack.length ? `[${s.stack.join(', ')}]` : '[]';
+                    const remStr   = s.remaining.length ? `"${s.remaining.join('')}"` : 'ε';
+                    return (
+                      <div key={i} className={`sim-trace-row ${i === currentStep ? 'sim-trace-active' : ''}`}
+                        onClick={() => setCurrentStep(i)}>
+                        <span className="sim-trace-num">{i}</span>
+                        <span className="sim-trace-state" title={s.state}>{s.state}</span>
+                        <span className="sim-trace-stack" title={stackStr}>{stackStr}</span>
+                        <span className="sim-trace-rem"   title={remStr}>{remStr}</span>
+                        <span className="sim-trace-desc"  title={s.description}>{s.description}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </section>
+          )}
+        </>
+      )}
+
+      {!pda && (
+        <div className="vis-empty-state glass-card">
+          <div className="ves-title">Build a PDA to begin</div>
+          <p>Choose a mode above, enter your grammar or PDA, click <strong>Build PDA</strong>, then <strong>Simulate</strong>.</p>
+        </div>
+      )}
     </div>
   );
 }
